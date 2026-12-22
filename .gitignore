@@ -1,0 +1,3 @@
+# backups que o instalador cria no settings do usuário (não ficam aqui, mas por garantia)
+*.bak-*
+settings.json.bak-*
