@@ -6,7 +6,7 @@
 # código, tabela, caminho de arquivo ou URL sendo soletrado.
 #
 # Ajuste rápido (knobs):
-$Rate      = 3        # velocidade da fala: -10 (lento) a 10 (rápido)
+$Rate      = 5        # velocidade da fala: -10 (lento) a 10 (rápido)
 $Volume    = 100      # volume: 0 a 100
 $Culture   = 'pt-BR'  # idioma preferido da voz; cai na padrão se não existir
 $LimiteCar = 0        # 0 = lê tudo; ou um número máx. de caracteres (ex.: 1200)
