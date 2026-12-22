@@ -3,7 +3,7 @@
 # Recebe o JSON do hook "Stop" pela entrada padrão (stdin). Sem dependências.
 #
 # Ajuste rápido (knobs):
-$Rate      = 1        # velocidade da fala: -10 (lento) a 10 (rápido)
+$Rate      = 3        # velocidade da fala: -10 (lento) a 10 (rápido)
 $Volume    = 100      # volume: 0 a 100
 $Culture   = 'pt-BR'  # idioma preferido da voz; cai na padrão se não existir
 $LimiteCar = 0        # 0 = lê tudo; ou um número máx. de caracteres (ex.: 1200)
