@@ -70,6 +70,21 @@ $text = $text.Trim()
 if ([string]::IsNullOrWhiteSpace($text)) { exit 0 }
 
 # ============================================================
+#  Dicionário de pronúncia: troca gírias/contrações pela forma
+#  que a voz lê certo. Adicione pares aqui conforme pegar erros.
+# ============================================================
+$Pron = [ordered]@{
+    'tá'='está'; 'tô'='estou'; 'tava'='estava'; 'tavam'='estavam';
+    'tamo'='estamos'; 'tamos'='estamos'; 'vamo'='vamos';
+    'pra'='para'; 'cê'='você'; 'cês'='vocês'; 'vc'='você'; 'vcs'='vocês';
+    'pq'='porque'; 'tbm'='também'; 'tb'='também'; 'tá-'='está ';
+    'à'='a'; 'às'='as'; 'dá'='dá'
+}
+foreach ($k in $Pron.Keys) {
+    $text = [regex]::Replace($text, '(?i)\b' + [regex]::Escape($k) + '\b', $Pron[$k])
+}
+
+# ============================================================
 #  Tenta a voz NEURAL (edge-tts). Se falhar, usa a nativa.
 # ============================================================
 $mp3 = Join-Path $env:TEMP 'claude-speak-neural.mp3'
