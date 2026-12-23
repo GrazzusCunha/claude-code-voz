@@ -1,23 +1,46 @@
 ﻿# instalar.ps1 — instala o "Claude Code fala em voz alta" nesta máquina.
-# Copia speak.ps1 para %USERPROFILE%\.claude\hooks e adiciona o hook Stop
-# ao settings.json SEM apagar o que já existe (faz backup antes).
 #
-# Uso:  powershell -NoProfile -ExecutionPolicy Bypass -File .\instalar.ps1
+# Uso:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\instalar.ps1
+#       -> voz NATIVA do Windows (zero dependência)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\instalar.ps1 -Neural
+#       -> voz NEURAL (edge-tts, Antônio pt-BR); instala Python package se faltar
+#
+# Nos dois casos: copia o script para %USERPROFILE%\.claude\hooks e ajusta o
+# hook Stop no settings.json SEM apagar o resto (com backup). Troca entre
+# nativa e neural sozinho, sem duplicar.
+
+param([switch]$Neural)
 
 $ErrorActionPreference = 'Stop'
 
-$claudeDir   = Join-Path $env:USERPROFILE '.claude'
-$hooksDir    = Join-Path $claudeDir 'hooks'
-$settingsPath= Join-Path $claudeDir 'settings.json'
-$origem      = Join-Path $PSScriptRoot 'speak.ps1'
-
-if (-not (Test-Path $origem)) { throw "Não achei speak.ps1 ao lado deste instalador." }
+$claudeDir    = Join-Path $env:USERPROFILE '.claude'
+$hooksDir     = Join-Path $claudeDir 'hooks'
+$settingsPath = Join-Path $claudeDir 'settings.json'
 
 New-Item -ItemType Directory -Force -Path $hooksDir | Out-Null
-Copy-Item $origem (Join-Path $hooksDir 'speak.ps1') -Force
-Write-Host "OK  speak.ps1 copiado para $hooksDir" -ForegroundColor Green
 
-# Carrega (ou cria) o settings.json, com backup
+if ($Neural) {
+    $script = 'speak-neural.ps1'
+    $pyExe = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $pyExe) { $pyExe = (Get-Command py -ErrorAction SilentlyContinue).Source }
+    if (-not $pyExe) { throw "Python não encontrado. Instale em https://python.org e rode de novo (ou use sem -Neural para a voz nativa)." }
+
+    & $pyExe -m pip show edge-tts *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Instalando edge-tts..." -ForegroundColor Yellow
+        & $pyExe -m pip install --quiet --upgrade edge-tts
+    }
+    Copy-Item (Join-Path $PSScriptRoot 'tts_edge.py') (Join-Path $hooksDir 'tts_edge.py') -Force
+    Write-Host "OK  tts_edge.py copiado (voz neural)" -ForegroundColor Green
+} else {
+    $script = 'speak.ps1'
+}
+
+Copy-Item (Join-Path $PSScriptRoot $script) (Join-Path $hooksDir $script) -Force
+Write-Host "OK  $script copiado para $hooksDir" -ForegroundColor Green
+
+# settings.json (com backup)
 if (Test-Path $settingsPath) {
     $bak = "$settingsPath.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
     Copy-Item $settingsPath $bak -Force
@@ -27,8 +50,7 @@ if (Test-Path $settingsPath) {
     $settings = [pscustomobject]@{}
 }
 
-# Monta o hook (caminho portátil: $env:USERPROFILE é expandido pelo PowerShell em tempo de execução)
-$cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\hooks\speak.ps1"'
+$cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\hooks\' + $script + '"'
 $handler = [pscustomobject]@{ type = 'command'; command = $cmd; shell = 'powershell'; async = $true }
 $grupo   = [pscustomobject]@{ hooks = @($handler) }
 
@@ -39,15 +61,18 @@ if (-not $settings.hooks.PSObject.Properties['Stop']) {
     $settings.hooks | Add-Member -NotePropertyName Stop -NotePropertyValue @()
 }
 
-# Evita duplicar se já estiver instalado
-$jaTem = ($settings.hooks.Stop | ConvertTo-Json -Depth 20) -match 'speak\.ps1'
-if ($jaTem) {
-    Write-Host "!!  O hook de voz já estava no settings.json — nada a fazer." -ForegroundColor Yellow
-} else {
-    $settings.hooks.Stop += $grupo
-    $settings | ConvertTo-Json -Depth 20 | Set-Content $settingsPath -Encoding utf8
-    Write-Host "OK  hook Stop adicionado em $settingsPath" -ForegroundColor Green
+# Remove hooks de voz antigos (speak.ps1 ou speak-neural.ps1) e põe o escolhido
+$mantidos = @()
+foreach ($g in $settings.hooks.Stop) {
+    $txt = ($g | ConvertTo-Json -Depth 20)
+    if ($txt -match 'speak(-neural)?\.ps1') { continue }
+    $mantidos += $g
 }
+$mantidos += $grupo
+$settings.hooks.Stop = @($mantidos)
+
+$settings | ConvertTo-Json -Depth 20 | Set-Content $settingsPath -Encoding utf8
+Write-Host "OK  hook Stop atualizado -> $script" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "Pronto! Reinicie o Claude Code e confira com /hooks." -ForegroundColor Cyan
