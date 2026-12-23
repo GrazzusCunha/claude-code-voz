@@ -5,7 +5,7 @@
 #
 # Ajuste rápido (knobs):
 $Voice   = 'pt-BR-AntonioNeural'  # voz neural (masc. pt-BR estável no plano grátis)
-$Rate    = '+20%'                 # velocidade no edge-tts: ex. +0%, +20%, +40%
+$Rate    = '+40%'                 # velocidade no edge-tts: ex. +0%, +20%, +40%
 $Culture = 'pt-BR'                # idioma do fallback nativo
 $RateNat = 4                      # velocidade do fallback nativo (-10 a 10)
 
