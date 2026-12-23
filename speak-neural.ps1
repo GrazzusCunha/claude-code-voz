@@ -8,6 +8,7 @@ $Voice   = 'pt-BR-AntonioNeural'  # voz neural (masc. pt-BR estável no plano gr
 $Rate    = '+40%'                 # velocidade no edge-tts: ex. +0%, +20%, +40%
 $Culture = 'pt-BR'                # idioma do fallback nativo
 $RateNat = 4                      # velocidade do fallback nativo (-10 a 10)
+$MaxChunk = 200                   # tamanho (chars) de cada pedaço falado em streaming
 
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -18,6 +19,11 @@ if (Test-Path $lock) {
     if ($old) { Stop-Process -Id $old -Force -ErrorAction SilentlyContinue }
 }
 $PID | Out-File $lock -Encoding ascii -Force
+
+# Mata gerações neurais que ficaram da resposta anterior (streaming interrompido).
+Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'py.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'tts_edge\.py' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 # --- Lê o payload do hook (stdin SEMPRE como UTF-8) ---
 # O Claude Code manda UTF-8; [Console]::In usaria o codepage do console e
@@ -90,47 +96,127 @@ foreach ($k in $Pron.Keys) {
 }
 
 # ============================================================
-#  Tenta a voz NEURAL (edge-tts). Se falhar, usa a nativa.
+#  Fala em STREAMING: quebra o texto em pedaços por frase, toca o
+#  primeiro assim que fica pronto (~2s) e vai gerando os próximos
+#  enquanto o anterior toca. Assim a voz começa rápido mesmo em
+#  respostas longas, em vez de esperar o áudio inteiro ser gerado.
+#  Se o edge-tts falhar num pedaço, aquele pedaço sai na voz nativa.
 # ============================================================
-$mp3 = Join-Path $env:TEMP 'claude-speak-neural.mp3'
-$txt = Join-Path $env:TEMP 'claude-speak-neural.txt'
-if (Test-Path $mp3) { Remove-Item $mp3 -Force -ErrorAction SilentlyContinue }
-[System.IO.File]::WriteAllText($txt, $text, (New-Object System.Text.UTF8Encoding $false))
 
 $py = Join-Path $PSScriptRoot 'tts_edge.py'
 $pyExe = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $pyExe) { $pyExe = (Get-Command py -ErrorAction SilentlyContinue).Source }
+$temNeural = ($pyExe -and (Test-Path $py))
 
-$neuralOk = $false
-if ($pyExe -and (Test-Path $py)) {
-    for ($t = 1; $t -le 2; $t++) {
-        & $pyExe $py $Voice $Rate $mp3 $txt 2>$null
-        if ((Test-Path $mp3) -and (Get-Item $mp3).Length -gt 1000) { $neuralOk = $true; break }
-        Start-Sleep -Milliseconds 500
+# Quebra o texto em pedaços por frase, com até ~$max caracteres cada.
+function Split-Falas([string]$t, [int]$max) {
+    $partes = [regex]::Split($t, '(?<=[.!?\u2026])\s+')
+    $lista = New-Object System.Collections.Generic.List[string]
+    $buf = ''
+    foreach ($p in $partes) {
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        if     ($buf -eq '')                            { $buf = $p }
+        elseif (($buf.Length + 1 + $p.Length) -le $max) { $buf = "$buf $p" }
+        else   { $lista.Add($buf); $buf = $p }
+        # frase sozinha maior que o limite: parte num espaço perto do limite
+        while ($buf.Length -gt $max) {
+            $cut = $buf.LastIndexOf(' ', [Math]::Min($max, $buf.Length - 1))
+            if ($cut -lt 40) { $cut = [Math]::Min($max, $buf.Length) }
+            $lista.Add($buf.Substring(0, $cut).Trim())
+            $buf = $buf.Substring($cut).TrimStart()
+        }
     }
+    if ($buf -ne '') { $lista.Add($buf) }
+    return $lista
 }
 
-if ($neuralOk) {
-    Add-Type -AssemblyName PresentationCore
+$chunks = Split-Falas $text $MaxChunk
+$n = $chunks.Count
+
+Add-Type -AssemblyName PresentationCore
+$synth = $null  # voz nativa, criada só se precisar
+
+function Caminho-Mp3([int]$i) { Join-Path $env:TEMP "claude-speak-$i.mp3" }
+function Caminho-Txt([int]$i) { Join-Path $env:TEMP "claude-speak-$i.txt" }
+
+# Dispara a geração neural de um pedaço em segundo plano; devolve o processo.
+function Iniciar-Geracao([int]$i) {
+    if (-not $temNeural) { return $null }
+    $mp3 = Caminho-Mp3 $i
+    $txt = Caminho-Txt $i
+    if (Test-Path $mp3) { Remove-Item $mp3 -Force -ErrorAction SilentlyContinue }
+    [System.IO.File]::WriteAllText($txt, $chunks[$i], (New-Object System.Text.UTF8Encoding $false))
+    return Start-Process -FilePath $pyExe -ArgumentList @($py, $Voice, $Rate, $mp3, $txt) `
+        -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue
+}
+
+# Um MP3 é válido quando existe e tem tamanho de áudio de verdade.
+function Mp3-Valido([int]$i) {
+    $mp3 = Caminho-Mp3 $i
+    return ((Test-Path $mp3) -and ((Get-Item $mp3).Length -gt 1000))
+}
+
+# Confirma a geração do pedaço $i. Espera o processo já disparado; se falhar
+# (rede instável), TENTA DE NOVO antes de desistir — assim o Antônio só vira
+# a voz nativa quando o neural realmente não dá (offline/sem Python), não por
+# uma oscilação de rede. Preserva a robustez da versão não-streaming.
+function Confirmar-Geracao($proc, [int]$i) {
+    if ($proc) {
+        if ($proc.WaitForExit(30000)) {
+            if (Mp3-Valido $i) { return $true }
+        } else {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $temNeural) { return $false }
+    for ($r = 1; $r -le 2; $r++) {
+        $p2 = Iniciar-Geracao $i
+        if ($p2 -and $p2.WaitForExit(30000)) {
+            if (Mp3-Valido $i) { return $true }
+        } elseif ($p2) {
+            Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Milliseconds 400
+    }
+    return $false
+}
+
+function Tocar-Mp3([int]$i) {
+    $mp3 = Caminho-Mp3 $i
     $player = New-Object System.Windows.Media.MediaPlayer
     $player.Open([uri]$mp3)
-    $i = 0
-    while (-not $player.NaturalDuration.HasTimeSpan -and $i -lt 100) { Start-Sleep -Milliseconds 50; $i++ }
+    $k = 0
+    while (-not $player.NaturalDuration.HasTimeSpan -and $k -lt 100) { Start-Sleep -Milliseconds 20; $k++ }
     $player.Volume = 1.0
     $player.Play()
-    if ($player.NaturalDuration.HasTimeSpan) { $dur = $player.NaturalDuration.TimeSpan.TotalMilliseconds } else { $dur = 20000 }
-    Start-Sleep -Milliseconds ([int]$dur + 600)
+    if ($player.NaturalDuration.HasTimeSpan) { $dur = $player.NaturalDuration.TimeSpan.TotalMilliseconds } else { $dur = 15000 }
+    Start-Sleep -Milliseconds ([int]$dur + 120)
     $player.Stop(); $player.Close()
-} else {
-    # Fallback: voz nativa do Windows (funciona offline)
-    Add-Type -AssemblyName System.Speech
-    $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-    $voz = $synth.GetInstalledVoices() |
-        Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq $Culture } |
-        Select-Object -First 1
-    if ($voz) { $synth.SelectVoice($voz.VoiceInfo.Name) }
-    $synth.Rate = $RateNat
-    $synth.Speak($text)
+}
+
+function Falar-Nativo([string]$t) {
+    if (-not $script:synth) {
+        Add-Type -AssemblyName System.Speech
+        $script:synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+        $voz = $script:synth.GetInstalledVoices() |
+            Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq $Culture } |
+            Select-Object -First 1
+        if ($voz) { $script:synth.SelectVoice($voz.VoiceInfo.Name) }
+        $script:synth.Rate = $RateNat
+    }
+    $script:synth.Speak($t)
+}
+
+# Pipeline: gera o pedaço 0, depois toca cada um enquanto o próximo é gerado.
+$proc = Iniciar-Geracao 0
+for ($i = 0; $i -lt $n; $i++) {
+    $ok = Confirmar-Geracao $proc $i
+    $prox = $null
+    if ($i + 1 -lt $n) { $prox = Iniciar-Geracao ($i + 1) }
+    if ($ok) { Tocar-Mp3 $i } else { Falar-Nativo $chunks[$i] }
+    Remove-Item (Caminho-Mp3 $i) -Force -ErrorAction SilentlyContinue
+    Remove-Item (Caminho-Txt $i) -Force -ErrorAction SilentlyContinue
+    $proc = $prox
 }
 
 Remove-Item $lock -ErrorAction SilentlyContinue

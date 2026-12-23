@@ -64,6 +64,11 @@ Usa só o que já vem no Windows. Funciona offline. Voz mais robótica.
 ## Como usar no dia a dia
 
 - **Falar:** automático. Toda vez que o Claude termina de responder, ele lê o texto.
+- **Começa rápido (streaming):** o texto é quebrado em pedaços por frase; a 1ª frase sai em
+  ~2–3s e o resto é gerado enquanto o áudio toca. Antes, uma resposta longa fazia esperar o
+  MP3 inteiro (podia passar de 1 min) em silêncio. (O hook `Stop` só dispara quando a resposta
+  **termina** de ser escrita — não existe hook "enquanto digita" —, então a voz começa logo
+  depois do fim, não durante a digitação.)
 - **Leitura humanizada:** o script tira emoji, símbolos (®, →, —), código, tabelas, URLs e
   caminhos — a voz recebe só a prosa, com quebras viradas em pausas naturais.
 - **Cortar a leitura atual:** a próxima resposta corta a anterior sozinha.
@@ -81,6 +86,7 @@ No topo de `speak-neural.ps1` (neural):
 | `$Voice` | voz do edge-tts | `pt-BR-AntonioNeural` |
 | `$Rate` | velocidade (ex. `+0%`, `+20%`, `+40%`) | `+20%` |
 | `$RateNat` | velocidade do fallback nativo (-10 a 10) | `4` |
+| `$MaxChunk` | tamanho (chars) de cada pedaço no streaming; menor = começa antes, mais cortes | `200` |
 
 No topo de `speak.ps1` (nativo): `$Rate` (-10 a 10), `$Volume`, `$Culture`, `$LimiteCar`.
 
