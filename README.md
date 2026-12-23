@@ -53,6 +53,9 @@ Usa só o que já vem no Windows. Funciona offline. Voz mais robótica.
   da Microsoft reseta o TLS (erro `WinError 64`). O `tts_edge.py` força IPv4 e resolve.
 - **Scripts `.ps1` em UTF-8 com BOM.** O Windows PowerShell 5.1 lê UTF-8 sem BOM no
   codepage errado e quebra os acentos. Salve sempre com BOM.
+- **stdin lido como UTF-8.** `[Console]::In` usa o codepage do console e embaralha os
+  acentos (á, ã, ç) que vêm do hook ("máquina" vira "mÃ¡quina"). Os scripts abrem o stdin
+  e decodificam UTF-8 na marra.
 - **Voz masculina pt-BR grátis = Antônio.** As outras (Fábio, Júlio, etc.) são do Azure e
   dão erro `1007` no endpoint grátis. A `pt-BR-AntonioNeural` é a estável.
 

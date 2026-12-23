@@ -19,8 +19,13 @@ if (Test-Path $lock) {
 }
 $PID | Out-File $lock -Encoding ascii -Force
 
-# --- Lê o payload do hook ---
-$raw = [Console]::In.ReadToEnd()
+# --- Lê o payload do hook (stdin SEMPRE como UTF-8) ---
+# O Claude Code manda UTF-8; [Console]::In usaria o codepage do console e
+# embaralharia os acentos (á, ã, ç). Lemos os bytes e decodificamos UTF-8.
+$stdin  = [Console]::OpenStandardInput()
+$reader = New-Object System.IO.StreamReader($stdin, [System.Text.Encoding]::UTF8)
+$raw    = $reader.ReadToEnd()
+$reader.Dispose()
 if ([string]::IsNullOrWhiteSpace($raw)) { exit 0 }
 try { $data = $raw | ConvertFrom-Json } catch { exit 0 }
 $text = $data.last_assistant_message
